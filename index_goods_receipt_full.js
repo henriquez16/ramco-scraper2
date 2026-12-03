@@ -51,6 +51,10 @@ const CONFIG = {
   receiptDateFrom: process.env.RECEIPT_DATE_FROM_GOODS_RECEIPT || "01/04/2026",
   receiptDateTo:   process.env.RECEIPT_DATE_TO_GOODS_RECEIPT   || "30/04/2026",
 
+  // When TRUE, skip filling the Receipt Date From/To filters entirely and
+  // just click Search with whatever default date range the screen shows.
+  skipDateRange: /^true$/i.test((process.env.SKIP_DATE_RANGE_GOODS_RECEIPT || "").trim()),
+
   // Resume support: if set, the Excel-driven loop fast-forwards to this
   // receipt number and begins processing from there. Blank = start at row 1.
   resumeFromReceipt: (process.env.RESUME_FROM_GOODS_RECEIPT || "").trim(),
@@ -558,10 +562,14 @@ async function performInvoiceSearch(page) {
       return false;
     };
 
-    console.log(`  📅 Filling Receipt Date: ${CONFIG.receiptDateFrom} → ${CONFIG.receiptDateTo}`);
-    await fillDateField("Receipt Date From", 1, CONFIG.receiptDateFrom);
-    await fillDateField("Receipt Date To",   1, CONFIG.receiptDateTo);
-    console.log('  ✅ Receipt Date range set.');
+    if (CONFIG.skipDateRange) {
+      console.log('  ⏭ SKIP_DATE_RANGE_GOODS_RECEIPT=TRUE — skipping Receipt Date From/To fill.');
+    } else {
+      console.log(`  📅 Filling Receipt Date: ${CONFIG.receiptDateFrom} → ${CONFIG.receiptDateTo}`);
+      await fillDateField("Receipt Date From", 1, CONFIG.receiptDateFrom);
+      await fillDateField("Receipt Date To",   1, CONFIG.receiptDateTo);
+      console.log('  ✅ Receipt Date range set.');
+    }
 
     // 3. Click the Search button
     console.log('  🖱 Clicking "Search" button...');
@@ -1237,6 +1245,17 @@ async function goToAccountingInformation(page) {
             const s = window.getComputedStyle(el);
             return s.display !== 'none' && s.visibility !== 'hidden';
           };
+          // (c) VirtualWorks error dialog (e.g. "Transaction No. not in
+          //     Valid status" for Deleted/invalid-status receipts) — the
+          //     link click opened a popup instead of navigating. Bail out
+          //     immediately instead of waiting out the full timeout.
+          for (const popup of document.querySelectorAll('.x-window, .x-dlg, [role="dialog"]')) {
+            if (!isVisible(popup)) continue;
+            const text = (popup.innerText || '').trim();
+            if (/virtualworks|not in valid status|does not exist|not defined/i.test(text)) {
+              return { kind: 'error', text };
+            }
+          }
           // (a) Accounting-grid column headers — fully loaded.
           const markers = ['Account Code', 'Account Description', 'Debit Amount', 'Credit Amount'];
           const headers = document.querySelectorAll('.x-grid3-hd-inner, .x-grid3-hd');
@@ -1262,6 +1281,11 @@ async function goToAccountingInformation(page) {
       if (signal) break;
     }
     if (signal === 'grid') { accLoaded = true; lastSignal = signal; break; }
+    if (signal && signal.kind === 'error') {
+      console.warn(`  ⚠ VirtualWorks error popup instead of Accounting Information: "${signal.text.replace(/\s+/g, ' ').trim().slice(0, 120)}". Skipping accounting for this receipt.`);
+      await dismissVirtualWorksErrorPopup(page).catch(() => {});
+      return false;
+    }
     if (signal === 'breadcrumb' && lastSignal !== 'breadcrumb') {
       console.log("  … On Accounting Information page; waiting for grid rows...");
       lastSignal = signal;
